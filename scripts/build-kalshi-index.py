@@ -468,6 +468,7 @@ def attach_kalshi_fields(data: dict, normalized_events: list[dict]) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--snapshot-only", action="store_true", help="Fetch the event snapshot for enrichment without building an index")
     parser.add_argument("--local", help="Read Kalshi events from a local JSONL snapshot")
     parser.add_argument(
         "--max-pages",
@@ -514,6 +515,8 @@ def main() -> None:
         help="Use the local metadata cache but do not fetch missing metadata",
     )
     args = parser.parse_args()
+    if args.snapshot_only and args.local:
+        parser.error("--snapshot-only fetches events and cannot be combined with --local")
 
     print("Building Kalshi search index...")
     if args.local:
@@ -532,6 +535,8 @@ def main() -> None:
             for event in events:
                 f.write(json.dumps(event, separators=(",", ":")) + "\n")
         print(f"  Saved snapshot: {snapshot}")
+        if args.snapshot_only:
+            return
 
     print(f"  Total Kalshi events: {len(events)}")
 

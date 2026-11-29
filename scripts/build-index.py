@@ -9,6 +9,7 @@ Can also run against a local snapshot file for development:
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import re
@@ -93,10 +94,13 @@ def fetch_all_events(
             params["after_cursor"] = cursor
         qs = urllib.parse.urlencode(params)
         url = f"{BASE}/events/keyset?{qs}"
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"})
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
-                page = json.loads(resp.read())
+                body = resp.read()
+                if resp.headers.get("Content-Encoding", "").lower() == "gzip":
+                    body = gzip.decompress(body)
+                page = json.loads(body)
         except Exception as e:
             print(f"  ERROR at page={pages + 1}: {e}", file=sys.stderr)
             if not events:
@@ -635,6 +639,7 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--local", help="Read events from a local JSONL snapshot")
+    parser.add_argument("--snapshot-only", action="store_true", help="Fetch the active event snapshot for enrichment without building an index")
     parser.add_argument(
         "--archived",
         action="store_true",
@@ -647,6 +652,8 @@ def main():
         help="Maximum pages to fetch from Gamma API (0 means no cap)",
     )
     args = parser.parse_args()
+    if args.snapshot_only and (args.local or args.archived):
+        parser.error("--snapshot-only fetches active events and cannot be combined with --local or --archived")
 
     local_path = None
     if args.local:
@@ -667,6 +674,8 @@ def main():
                 for ev in events:
                     f.write(json.dumps(ev, separators=(",", ":")) + "\n")
             print(f"  Saved snapshot: {snapshot_path}")
+            if args.snapshot_only:
+                return
 
     print(f"  Total events: {len(events)}")
 
