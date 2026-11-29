@@ -1,5 +1,7 @@
 """Tests for the index builder."""
 
+import gzip
+import io
 import json
 import math
 import sys
@@ -324,6 +326,22 @@ class TestParseOutcomePrices(unittest.TestCase):
 
 
 class TestFetchEventsForMode(unittest.TestCase):
+    def test_gamma_accepts_gzip_on_every_page_and_reads_plain_responses(self):
+        pages = [
+            {"events": [{"id": "one"}], "next_cursor": "more"},
+            {"events": [{"id": "two"}]},
+        ]
+        first = io.BytesIO(gzip.compress(json.dumps(pages[0]).encode()))
+        first.headers = {"Content-Encoding": "gzip"}
+        second = io.BytesIO(json.dumps(pages[1]).encode())
+        second.headers = {}
+        with patch.object(build_index_mod.urllib.request, "urlopen", side_effect=[first, second]) as fetch:
+            events = build_index_mod.fetch_all_events(page_size=1)
+        self.assertEqual(events, [{"id": "one"}, {"id": "two"}])
+        for call in fetch.call_args_list:
+            self.assertEqual(call.args[0].get_header("Accept-encoding"), "gzip")
+        self.assertIn("after_cursor=more", fetch.call_args.args[0].full_url)
+
     def test_active_fetch_uses_gamma_page_size(self):
         with patch.object(build_index_mod, "fetch_all_events", return_value=[]) as fetch_all_events:
             fetch_events_for_mode(archived=False, max_pages=3)

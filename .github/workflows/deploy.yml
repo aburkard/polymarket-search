@@ -66,16 +66,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Restore Kalshi metadata cache
-        uses: actions/cache/restore@v4
-        with:
-          path: data/kalshi_event_metadata_open.jsonl
-          key: kalshi-metadata-${{ github.run_id }}
-          restore-keys: |
-            kalshi-metadata-
-
-      - name: Fetch data and build index
-        run: python scripts/build-index.py
+      - name: Fetch active Polymarket events
+        run: python scripts/build-index.py --snapshot-only
 
       - name: Enrich new Polymarket events
         if: env.HAS_API_KEY == 'true' && github.event_name == 'schedule'
@@ -96,8 +88,8 @@ jobs:
           fi
           python scripts/enrich.py $mode_flag --limit "$ENRICHMENT_LIMIT"
 
-      - name: Build Kalshi index
-        run: python scripts/build-kalshi-index.py --skip-metadata
+      - name: Fetch open Kalshi events
+        run: python scripts/build-kalshi-index.py --snapshot-only
 
       - name: Enrich new Kalshi events
         if: env.HAS_API_KEY == 'true' && github.event_name == 'schedule'
@@ -131,27 +123,36 @@ jobs:
             git push
           fi
 
-      - name: Rebuild index with enrichments
-        run: python scripts/build-index.py
+      - name: Build Polymarket index with enrichments
+        run: python scripts/build-index.py --local data/events_active.jsonl
 
       - name: Build archived index
         run: python scripts/build-index.py --archived --max-pages 100
 
-      - name: Rebuild Kalshi index with enrichments
-        run: python scripts/build-kalshi-index.py
+      - name: Restore Kalshi metadata cache
+        id: metadata
+        uses: actions/cache/restore@v4
+        with:
+          path: data/kalshi_event_metadata_open.jsonl
+          key: kalshi-metadata-latest
+          restore-keys: |
+            kalshi-metadata-
+
+      - name: Build Kalshi index with enrichments and metadata
+        run: python scripts/build-kalshi-index.py --local data/kalshi_events_open.jsonl
+
+      - name: Save Kalshi metadata cache
+        uses: actions/cache/save@v4
+        if: hashFiles('data/kalshi_event_metadata_open.jsonl') != '' && steps.metadata.outputs.cache-matched-key != format('kalshi-metadata-{0}', hashFiles('data/kalshi_event_metadata_open.jsonl'))
+        with:
+          path: data/kalshi_event_metadata_open.jsonl
+          key: kalshi-metadata-${{ hashFiles('data/kalshi_event_metadata_open.jsonl') }}
 
       - name: Build archived Kalshi index
         run: python scripts/build-kalshi-index.py --archived --metadata-cache-only --max-pages 100
 
       - name: Build Manifold index
         run: python scripts/build-manifold-index.py
-
-      - name: Save Kalshi metadata cache
-        uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: data/kalshi_event_metadata_open.jsonl
-          key: kalshi-metadata-${{ github.run_id }}
 
       - name: Optimize index size
         run: python scripts/optimize_index.py
