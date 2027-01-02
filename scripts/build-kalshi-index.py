@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 build_index_mod = import_module("build-index")
 build_index = build_index_mod.build_index
@@ -30,6 +30,8 @@ ENRICHMENT_FILE = Path(__file__).parent.parent / "data" / "kalshi_enrichments.js
 
 USER_AGENT = "polymarket-search-indexer/0.1 (andrewburkard@gmail.com)"
 API_PAGE_SIZE = 200
+EVENTS_RETRIES = 6
+EVENTS_MIN_INTERVAL = 0.5
 METADATA_WORKERS = 1
 METADATA_RETRIES = 6
 METADATA_MIN_INTERVAL = 0.5
@@ -69,15 +71,73 @@ def _request_json(path: str, params: dict[str, Any] | None = None) -> dict:
         return json.loads(resp.read())
 
 
+class RequestRateLimit:
+    def __init__(self, min_interval: float) -> None:
+        self.min_interval = max(min_interval, 0)
+        self.lock = threading.Lock()
+        self.last_request = 0.0
+
+    def wait(self) -> None:
+        if self.min_interval <= 0:
+            return
+        with self.lock:
+            now = time.monotonic()
+            wait_for = self.min_interval - (now - self.last_request)
+            if wait_for > 0:
+                time.sleep(wait_for)
+            self.last_request = time.monotonic()
+
+
+def _is_rate_limited(error: Exception) -> bool:
+    return isinstance(error, urllib.error.HTTPError) and error.code == http.client.TOO_MANY_REQUESTS
+
+
+def _is_transient(error: Exception) -> bool:
+    if isinstance(error, urllib.error.HTTPError):
+        return _is_rate_limited(error) or error.code >= 500
+    return isinstance(error, (OSError, http.client.HTTPException))
+
+
+def _request_with_retry(
+    request: Callable[[], dict],
+    *,
+    retries: int,
+    delay: float,
+    should_retry: Callable[[Exception], bool],
+    rate_limit: RequestRateLimit | None = None,
+) -> dict:
+    attempt = 0
+    while True:
+        try:
+            if rate_limit:
+                rate_limit.wait()
+            return request()
+        except Exception as e:
+            if attempt >= retries or not should_retry(e):
+                raise
+            retry_after = e.headers.get("Retry-After") if isinstance(e, urllib.error.HTTPError) else None
+            if retry_after:
+                try:
+                    delay = max(delay, float(retry_after))
+                except ValueError:
+                    pass
+            attempt += 1
+            print(f"  {e}; retry {attempt}/{retries} in {delay:g}s", file=sys.stderr)
+            time.sleep(delay)
+            delay *= 2
+
+
 def fetch_all_events(
     *,
     status: str = "open",
     page_size: int = API_PAGE_SIZE,
     max_pages: int = 0,
+    min_interval: float = EVENTS_MIN_INTERVAL,
 ) -> list[dict]:
     events: list[dict] = []
     cursor = ""
     pages = 0
+    rate_limit = RequestRateLimit(min_interval)
 
     while True:
         params: dict[str, Any] = {
@@ -88,14 +148,15 @@ def fetch_all_events(
         if cursor:
             params["cursor"] = cursor
 
-        try:
-            page = _request_json("/events", params)
-        except Exception as e:
-            print(f"  ERROR at cursor={cursor or '<first>'}: {e}", file=sys.stderr)
-            if not events:
-                raise
-            print(f"  Stopping early with {len(events)} events", file=sys.stderr)
-            break
+        # A partial list would drop most events from search. If retries run out,
+        # fail the build so the last good deploy stays up.
+        page = _request_with_retry(
+            lambda: _request_json("/events", params),
+            retries=EVENTS_RETRIES,
+            delay=2.0,
+            should_retry=_is_transient,
+            rate_limit=rate_limit,
+        )
 
         got = page.get("events") or []
         if not got:
@@ -111,9 +172,6 @@ def fetch_all_events(
         if max_pages and pages >= max_pages:
             print(f"  Reached max pages ({max_pages})")
             break
-
-        # Kalshi responses are public-cacheable. Be polite during full builds.
-        time.sleep(0.05)
 
     return events
 
@@ -146,43 +204,15 @@ def fetch_event_metadata(event_ticker: str) -> dict:
 def fetch_event_metadata_with_retry(
     event_ticker: str,
     *,
-    rate_limit: "MetadataRateLimit | None" = None,
+    rate_limit: RequestRateLimit | None = None,
 ) -> dict:
-    delay = 10.0
-    for attempt in range(METADATA_RETRIES + 1):
-        try:
-            if rate_limit:
-                rate_limit.wait()
-            return fetch_event_metadata(event_ticker)
-        except urllib.error.HTTPError as e:
-            if e.code != http.client.TOO_MANY_REQUESTS or attempt >= METADATA_RETRIES:
-                raise
-            retry_after = e.headers.get("Retry-After")
-            if retry_after:
-                try:
-                    delay = max(delay, float(retry_after))
-                except ValueError:
-                    pass
-            time.sleep(delay)
-            delay *= 2
-    raise RuntimeError(f"metadata retries exhausted for {event_ticker}")
-
-
-class MetadataRateLimit:
-    def __init__(self, min_interval: float) -> None:
-        self.min_interval = max(min_interval, 0)
-        self.lock = threading.Lock()
-        self.last_request = 0.0
-
-    def wait(self) -> None:
-        if self.min_interval <= 0:
-            return
-        with self.lock:
-            now = time.monotonic()
-            wait_for = self.min_interval - (now - self.last_request)
-            if wait_for > 0:
-                time.sleep(wait_for)
-            self.last_request = time.monotonic()
+    return _request_with_retry(
+        lambda: fetch_event_metadata(event_ticker),
+        retries=METADATA_RETRIES,
+        delay=10.0,
+        should_retry=_is_rate_limited,
+        rate_limit=rate_limit,
+    )
 
 
 def fetch_event_metadata_map(
@@ -205,7 +235,7 @@ def fetch_event_metadata_map(
         return metadata
 
     print(f"  Fetching metadata for {len(tickers)} missing events ({len(metadata)} cached)")
-    rate_limit = MetadataRateLimit(min_interval)
+    rate_limit = RequestRateLimit(min_interval)
 
     def fetch_one(ticker: str) -> tuple[str, dict | None, str | None]:
         try:
