@@ -8,7 +8,7 @@ Usage:
     python scripts/enrich.py                    # enrich all unenriched events
     python scripts/enrich.py --provider kalshi  # enrich Kalshi events
     python scripts/enrich.py --limit 50         # enrich up to 50 events
-    python scripts/enrich.py --model google/gemini-3.1-pro-preview
+    python scripts/enrich.py --model gpt-6.3-astra
     python scripts/enrich.py --dry-run          # show what would be enriched
 """
 
@@ -35,7 +35,7 @@ PROVIDER_CONFIG = {
     },
 }
 
-DEFAULT_MODEL = "deepseek/deepseek-v4-pro"
+DEFAULT_MODEL = "gpt-6-luna"
 
 SYSTEM_PROMPT = """You help people find prediction markets by generating search aliases.
 
@@ -80,12 +80,12 @@ SCHEMA = {
 
 
 def get_api_key() -> str:
-    key = os.environ.get("OPENROUTER_API_KEY", "")
+    key = os.environ.get("OPENAI_API_KEY", "")
     if not key:
         env = ROOT / ".env"
         if env.exists():
             for line in env.read_text().splitlines():
-                if line.startswith("OPENROUTER_API_KEY="):
+                if line.startswith("OPENAI_API_KEY="):
                     key = line.split("=", 1)[1].strip()
     return key
 
@@ -268,17 +268,15 @@ def call_llm(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_msg},
         ],
-        "temperature": 1.0,
-        "max_tokens": 4096,
+        # With reasoning off, Luna returned noticeably more wrong aliases.
+        "reasoning_effort": "low",
+        "max_completion_tokens": 4096,
         "response_format": SCHEMA,
     }
-    # DeepSeek models enable reasoning by default; disable for speed + cost.
-    if model.startswith("deepseek/"):
-        body["reasoning"] = {"enabled": False}
     payload = json.dumps(body).encode()
 
     req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/chat/completions",
+        "https://api.openai.com/v1/chat/completions",
         data=payload,
         headers={
             "Authorization": f"Bearer {api_key}",
@@ -289,8 +287,11 @@ def call_llm(
     with urllib.request.urlopen(req, timeout=60) as resp:
         data = json.loads(resp.read())
 
-    content = data["choices"][0]["message"]["content"]
-    parsed = json.loads(content)
+    choice = data["choices"][0]
+    message = choice["message"]
+    if message.get("refusal") or choice["finish_reason"] != "stop":
+        raise RuntimeError(f"no usable answer: {message.get('refusal') or choice['finish_reason']}")
+    parsed = json.loads(message["content"])
     return [str(a).lower().strip() for a in parsed.get("aliases", []) if a]
 
 
@@ -315,7 +316,7 @@ def main():
 
     api_key = get_api_key()
     if not api_key and not args.dry_run and not args.write_baseline:
-        print("No OPENROUTER_API_KEY found", file=sys.stderr)
+        print("No OPENAI_API_KEY found", file=sys.stderr)
         sys.exit(1)
 
     cfg = PROVIDER_CONFIG[args.provider]
@@ -399,7 +400,7 @@ def main():
                 print(f"  [{i+1}/{len(to_enrich)}] {title[:50]} → ERROR: {e}")
                 if consecutive_failures >= 5:
                     print(f"\nAborting: {consecutive_failures} consecutive failures.")
-                    print("Likely API key issue or model access denied. Check OPENROUTER_API_KEY.")
+                    print("Likely API key issue or model access denied. Check OPENAI_API_KEY.")
                     sys.exit(1)
                 time.sleep(2)
 

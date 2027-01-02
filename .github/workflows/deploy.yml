@@ -51,7 +51,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     env:
-      HAS_API_KEY: ${{ secrets.OPENROUTER_API_KEY != '' }}
+      HAS_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
       MANUAL_ENRICHMENT: ${{ github.event_name == 'workflow_dispatch' && inputs.run_enrichment }}
       ENRICHMENT_PROVIDER: ${{ inputs.enrichment_provider || 'all' }}
       ENRICHMENT_MODE: ${{ inputs.enrichment_mode || 'new' }}
@@ -73,14 +73,14 @@ jobs:
         if: env.HAS_API_KEY == 'true' && github.event_name == 'schedule'
         continue-on-error: true
         env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: python scripts/enrich.py --new-only --limit "$AUTO_ENRICHMENT_LIMIT"
 
       - name: Manually enrich Polymarket events
         if: env.HAS_API_KEY == 'true' && env.MANUAL_ENRICHMENT == 'true' && (env.ENRICHMENT_PROVIDER == 'all' || env.ENRICHMENT_PROVIDER == 'polymarket')
         continue-on-error: true
         env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           mode_flag=""
           if [ "$ENRICHMENT_MODE" = "new" ]; then
@@ -95,14 +95,14 @@ jobs:
         if: env.HAS_API_KEY == 'true' && github.event_name == 'schedule'
         continue-on-error: true
         env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: python scripts/enrich.py --provider kalshi --new-only --limit "$AUTO_ENRICHMENT_LIMIT"
 
       - name: Manually enrich Kalshi events
         if: env.HAS_API_KEY == 'true' && env.MANUAL_ENRICHMENT == 'true' && (env.ENRICHMENT_PROVIDER == 'all' || env.ENRICHMENT_PROVIDER == 'kalshi')
         continue-on-error: true
         env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           mode_flag=""
           if [ "$ENRICHMENT_MODE" = "new" ]; then
