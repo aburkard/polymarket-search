@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sys
 import unittest
+import urllib.error
+from email.message import Message
 from importlib import import_module
 from pathlib import Path
 from unittest.mock import patch
@@ -253,6 +255,46 @@ class TestBuildKalshiIndex(unittest.TestCase):
             {"KXCLOSED", "KXSETTLED"},
         )
         self.assertIn(updated_closed, events)
+
+    def _http_error(self, code, retry_after=None):
+        headers = Message()
+        if retry_after:
+            headers["Retry-After"] = retry_after
+        return urllib.error.HTTPError("https://example.com", code, "error", headers, None)
+
+    def test_event_fetch_resumes_same_page_after_transient_errors(self):
+        responses = [
+            {"events": [{"event_ticker": "A"}], "cursor": "next"},
+            self._http_error(429, retry_after="7"),
+            TimeoutError("timed out"),
+            {"events": [{"event_ticker": "B"}], "cursor": ""},
+        ]
+        with (
+            patch.object(kalshi_mod, "_request_json", side_effect=responses) as request,
+            patch.object(kalshi_mod.time, "sleep") as sleep,
+        ):
+            events = kalshi_mod.fetch_all_events(min_interval=0)
+
+        self.assertEqual([e["event_ticker"] for e in events], ["A", "B"])
+        self.assertEqual(
+            [call.args[1].get("cursor") for call in request.call_args_list],
+            [None, "next", "next", "next"],
+        )
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [7.0, 14.0])
+
+    def test_event_fetch_raises_instead_of_returning_partial_results(self):
+        first = {"events": [{"event_ticker": "A"}], "cursor": "next"}
+        for code, attempts in ((429, kalshi_mod.EVENTS_RETRIES + 1), (400, 1)):
+            with (
+                self.subTest(code=code),
+                patch.object(
+                    kalshi_mod, "_request_json", side_effect=[first] + [self._http_error(code)] * attempts
+                ) as request,
+                patch.object(kalshi_mod.time, "sleep"),
+            ):
+                with self.assertRaises(urllib.error.HTTPError):
+                    kalshi_mod.fetch_all_events(min_interval=0)
+                self.assertEqual(request.call_count, 1 + attempts)
 
     def test_metadata_fetch_reuses_cache_and_fetches_missing(self):
         cached = {"KXBTC-26JUN": SAMPLE_KALSHI_METADATA}
