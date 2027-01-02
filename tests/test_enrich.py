@@ -2,14 +2,36 @@
 
 from __future__ import annotations
 
+import io
+import json
 import sys
 import unittest
 from importlib import import_module
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 
 enrich = import_module("enrich")
+
+
+class TestCallLlm(unittest.TestCase):
+    def _call(self, finish_reason="stop", **message):
+        response = {"choices": [{"finish_reason": finish_reason, "message": message}]}
+        with patch.object(
+            enrich.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(response).encode())
+        ):
+            return enrich.call_llm("Event: Bitcoin", enrich.DEFAULT_MODEL, "test-key")
+
+    def test_returns_normalized_aliases(self):
+        aliases = self._call(content='{"aliases": [" BTC ", "", "Satoshi"]}', refusal=None)
+        self.assertEqual(aliases, ["btc", "satoshi"])
+
+    def test_rejects_refused_or_truncated_responses(self):
+        with self.assertRaisesRegex(RuntimeError, "cannot help"):
+            self._call(content=None, refusal="cannot help")
+        with self.assertRaisesRegex(RuntimeError, "length"):
+            self._call(finish_reason="length", content="")
 
 
 class TestKalshiEnrichmentHelpers(unittest.TestCase):
